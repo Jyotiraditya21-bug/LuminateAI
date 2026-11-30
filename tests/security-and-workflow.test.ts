@@ -110,3 +110,51 @@ test('Ask API: Fails safely with 503 when server OPENAI_API_KEY is not configure
     if (originalKey) process.env.OPENAI_API_KEY = originalKey;
   }
 });
+
+test('Ask API: Rejects whitespace-only query with 400', async () => {
+  const originalKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'test-key';
+
+  try {
+    const req = new Request('http://localhost:3000/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: '   ' })
+    });
+
+    const res = await askPost(req);
+    assert.strictEqual(res.status, 400);
+    const data = await res.json();
+    assert.match(data.error, /Invalid or missing query/);
+  } finally {
+    if (originalKey) {
+      process.env.OPENAI_API_KEY = originalKey;
+    } else {
+      delete process.env.OPENAI_API_KEY;
+    }
+  }
+});
+
+test('Ask API: Rejects malformed JSON body with 400', async () => {
+  const originalKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'test-key';
+
+  try {
+    const req = new Request('http://localhost:3000/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json'
+    });
+
+    const res = await askPost(req);
+    assert.strictEqual(res.status, 400);
+    const data = await res.json();
+    assert.match(data.error, /Invalid JSON body/);
+  } finally {
+    if (originalKey) {
+      process.env.OPENAI_API_KEY = originalKey;
+    } else {
+      delete process.env.OPENAI_API_KEY;
+    }
+  }
+});
