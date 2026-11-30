@@ -18,10 +18,23 @@ export async function POST(request: Request) {
   const openai = new OpenAI({ apiKey });
 
   try {
-    const body = await request.json();
-    const { query } = body;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid JSON body.' },
+        { status: 400 }
+      );
+    }
 
-    if (!query || typeof query !== 'string') {
+    const rawQuery =
+      body && typeof body === 'object' && 'query' in body
+        ? (body as { query?: unknown }).query
+        : undefined;
+    const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+
+    if (!query) {
       return NextResponse.json(
         { error: 'Invalid or missing query parameter.' },
         { status: 400 }
