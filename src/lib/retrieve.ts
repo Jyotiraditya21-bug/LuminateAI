@@ -33,12 +33,16 @@ export function loadIndex(): { nodes: IndexNode[] } {
 }
 
 function dotProduct(a: number[], b: number[]): number {
+  if (a.length !== b.length) {
+    throw new Error(`Embedding dimension mismatch: query has ${a.length}, node has ${b.length}.`);
+  }
   let sum = 0;
   for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
   return sum;
 }
 
 export function retrieveNodes(queryEmbedding: number[], k = 5, nodes?: IndexNode[]): Array<{ node: IndexNode; score: number }> {
+  if (k <= 0) return [];
   const targetNodes = nodes || loadIndex().nodes;
   const scored = targetNodes.map(node => {
     const score = dotProduct(queryEmbedding, node.embedding);

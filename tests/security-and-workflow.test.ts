@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert';
 import { POST as proxyPost } from '../src/app/api/proxy/route';
 import { POST as askPost } from '../src/app/api/ask/route';
+import { retrieveNodes, type IndexNode } from '../src/lib/retrieve';
 
 test('SSRF Protection: Rejects non-HTTPS protocol', async () => {
   const req = new Request('http://localhost:3000/api/proxy', {
@@ -157,4 +158,22 @@ test('Ask API: Rejects malformed JSON body with 400', async () => {
       delete process.env.OPENAI_API_KEY;
     }
   }
+});
+
+test('Retrieve: Returns empty array for non-positive top-k', () => {
+  const nodes: IndexNode[] = [
+    { id: '1', level: 'leaf', text: 'sample', embedding: [1, 0] }
+  ];
+  assert.deepStrictEqual(retrieveNodes([1, 0], 0, nodes), []);
+  assert.deepStrictEqual(retrieveNodes([1, 0], -2, nodes), []);
+});
+
+test('Retrieve: Throws on embedding dimension mismatch', () => {
+  const nodes: IndexNode[] = [
+    { id: '1', level: 'leaf', text: 'sample', embedding: [1, 0, 0] }
+  ];
+  assert.throws(
+    () => retrieveNodes([1, 0], 1, nodes),
+    /Embedding dimension mismatch/
+  );
 });
