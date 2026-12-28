@@ -1,7 +1,21 @@
-import OpenAI from 'openai';
-import { IndexNode } from './retrieve';
+import type OpenAI from 'openai';
+import type { IndexNode } from './retrieve';
 
 export type GradeRating = 'CORRECT' | 'AMBIGUOUS' | 'INCORRECT';
+
+const VALID_RATINGS: ReadonlySet<GradeRating> = new Set([
+  'CORRECT',
+  'AMBIGUOUS',
+  'INCORRECT',
+]);
+
+const NAMED_XML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
 
 export interface GradeResult {
   rating: GradeRating;
@@ -17,27 +31,50 @@ export interface ArxivPaper {
   arxivId: string;
 }
 
+// Decode standard named and numeric XML entities in a single pass
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|quot|apos|amp);/g, (match, entity: string) => {
+    if (entity.startsWith('#x')) {
+      const codePoint = parseInt(entity.slice(2), 16);
+      return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+    }
+    if (entity.startsWith('#')) {
+      const codePoint = parseInt(entity.slice(1), 10);
+      return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+    }
+    return NAMED_XML_ENTITIES[entity] ?? match;
+  });
+}
+
 // Clean and format text helper
 function cleanText(text: string): string {
-  return text.replace(/\s+/g, ' ').replace(/\n/g, ' ').trim();
+  return decodeXmlEntities(text).replace(/\s+/g, ' ').trim();
+}
+
+function extractArxivId(idUrl: string): string {
+  const marker = '/abs/';
+  const markerIndex = idUrl.indexOf(marker);
+  if (markerIndex === -1) return '';
+  const rawId = idUrl.slice(markerIndex + marker.length).trim();
+  return rawId.replace(/v\d+$/, '');
 }
 
 // Parser for live arXiv XML responses
 export function parseArxivXml(xml: string): ArxivPaper[] {
   const papers: ArxivPaper[] = [];
-  const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
+  const entryRegex = /<entry(?:\s[^>]*)?>([\s\S]*?)<\/entry>/g;
   let match;
 
   while ((match = entryRegex.exec(xml)) !== null) {
     const entryContent = match[1];
 
-    const titleMatch = entryContent.match(/<title>([\s\S]*?)<\/title>/);
-    const summaryMatch = entryContent.match(/<summary>([\s\S]*?)<\/summary>/);
-    const publishedMatch = entryContent.match(/<published>([\s\S]*?)<\/published>/);
-    const idMatch = entryContent.match(/<id>([\s\S]*?)<\/id>/);
+    const titleMatch = entryContent.match(/<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/);
+    const summaryMatch = entryContent.match(/<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>/);
+    const publishedMatch = entryContent.match(/<published(?:\s[^>]*)?>([\s\S]*?)<\/published>/);
+    const idMatch = entryContent.match(/<id(?:\s[^>]*)?>([\s\S]*?)<\/id>/);
 
     const authors: string[] = [];
-    const nameRegex = /<name>([^<]+)<\/name>/g;
+    const nameRegex = /<name(?:\s[^>]*)?>([^<]+)<\/name>/g;
     let nameMatch;
     while ((nameMatch = nameRegex.exec(entryContent)) !== null) {
       authors.push(cleanText(nameMatch[1]));
@@ -47,7 +84,7 @@ export function parseArxivXml(xml: string): ArxivPaper[] {
     const summary = summaryMatch ? cleanText(summaryMatch[1]) : 'No Abstract';
     const published = publishedMatch ? cleanText(publishedMatch[1]) : '';
     const idUrl = idMatch ? cleanText(idMatch[1]) : '';
-    const arxivId = idUrl.split('/abs/').pop()?.split('v')[0] || '';
+    const arxivId = extractArxivId(idUrl);
 
     papers.push({
       title,
@@ -60,6 +97,39 @@ export function parseArxivXml(xml: string): ArxivPaper[] {
   }
 
   return papers;
+}
+
+// Parse and validate grading JSON output from the LLM
+export function parseGradeResponse(rawJson: string): GradeResult {
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        rating: 'AMBIGUOUS',
+        reason: 'Invalid grading payload shape, defaulting to AMBIGUOUS.'
+      };
+    }
+
+    const record = parsed as { rating?: unknown; reason?: unknown };
+    const candidate = typeof record.rating === 'string'
+      ? record.rating.trim().toUpperCase()
+      : '';
+    const rating: GradeRating = VALID_RATINGS.has(candidate as GradeRating)
+      ? (candidate as GradeRating)
+      : 'AMBIGUOUS';
+
+    const reason = typeof record.reason === 'string' && record.reason.trim().length > 0
+      ? record.reason.trim()
+      : 'No reason provided.';
+
+    return { rating, reason };
+  } catch {
+    console.error('Failed to parse grading response:', rawJson);
+    return {
+      rating: 'AMBIGUOUS',
+      reason: 'Failed to parse grading output, defaulting to AMBIGUOUS.'
+    };
+  }
 }
 
 // Grade the retrieved nodes using GPT-4o-mini
@@ -103,19 +173,7 @@ JSON Output:`;
   });
 
   const rawJson = response.choices[0].message.content || '{}';
-  try {
-    const parsed = JSON.parse(rawJson);
-    return {
-      rating: parsed.rating || 'AMBIGUOUS',
-      reason: parsed.reason || 'No reason provided.'
-    };
-  } catch (e) {
-    console.error('Failed to parse grading response:', rawJson);
-    return {
-      rating: 'AMBIGUOUS',
-      reason: 'Failed to parse grading output, defaulting to AMBIGUOUS.'
-    };
-  }
+  return parseGradeResponse(rawJson);
 }
 
 // Fetch papers live from arXiv using LLM-generated keywords
